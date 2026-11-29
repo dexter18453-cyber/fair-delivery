@@ -27,6 +27,7 @@ function inHours(ops,now=new Date()){
 function status(state,store,now=new Date()){
  const ops=settings(store);let reason=null;
  if(!store?.active)reason='draft';
+ else if(state.deliverySafety?.paused===true)reason='delivery_safety';
  else if(state.shopHolds?.[store.id]?.suspended)reason='suspended';
  else if(ops.paused)reason='paused';
  else if(!inHours(ops,now))reason='outside_hours';

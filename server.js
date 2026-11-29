@@ -14,6 +14,7 @@ const { storeId:validStoreId, allStores, getStore, publicStore, newStore }=requi
 const storeOperations=require('./store-operations');
 const checkoutReliability=require('./checkout-reliability');
 const orderSupport=require('./order-support');
+const protection=require('./rider-protection');
 const supportWrites=new Set();
 const checkoutPending=new Map();
 const accountRecovery=require('./account-recovery');
@@ -88,6 +89,9 @@ function normalizeState(parsed = {}) {
   settings.pricingVersion = 4;
   return {
     settings,
+    deliverySafety: parsed.deliverySafety || {paused:false,history:[]},
+    riderIssues: Array.isArray(parsed.riderIssues)?parsed.riderIssues:[],
+    requireRiderReview: process.env.FD_REQUIRE_RIDER_REVIEW==='true',
     products: Array.isArray(parsed.products) ? parsed.products : DEFAULT_PRODUCTS,
     orders: Array.isArray(parsed.orders) ? parsed.orders : [],
     riders: parsed.riders && typeof parsed.riders === 'object' ? parsed.riders : {},
@@ -139,6 +143,7 @@ function privateOrder(order) {
     deliveryManagedByShop: Boolean(order.deliveryManagedByShop),
     waitingForRider: order.status === 'ready' && Boolean(order.dispatchRequestedAt),
     operationalHistory: order.operationalHistory || [], operationalTiming: orderSupport.timing(order),
+    riderRateSnapshot: order.riderRateSnapshot||null, riderArrivalAt:order.riderArrivalAt||null, riderWaitingMinutes:protection.waiting(order),
     assignedRider: order.assignedRider || null,
     assignedRiderName: rider?.name || order.assignedRiderName || null
   };
@@ -149,7 +154,7 @@ function riderCodeHash(code, salt) {
 }
 
 function riderProfile(rider) {
-  return { id: rider.id, name: rider.name, online: Boolean(rider.online), storeId: rider.storeId || 'default' };
+  return { id: rider.id, name: rider.name, online: Boolean(rider.online), storeId: rider.storeId || 'default', eligibility:protection.eligibility(rider) };
 }
 
 function validPoint(point) {
@@ -411,6 +416,56 @@ async function handleApi(req, res, url) {
   // while this mode is enabled, including legacy guest APIs.
   if(maintenance&&!['GET','HEAD'].includes(method)&&!(method==='POST'&&['/api/auth/login','/api/admin/backup','/api/admin/migration/copy'].includes(pathname))){
     return sendJson(res,503,{error:'Το Fair Delivery βρίσκεται σε προγραμματισμένη συντήρηση. Οι νέες καταχωρίσεις είναι προσωρινά απενεργοποιημένες.'},{'Retry-After':'600'});
+  }
+
+  if(pathname==='/api/delivery-safety'&&method==='GET'){
+    const s=state.deliverySafety;return sendJson(res,200,{paused:protection.paused(state),reason:s.reason||null,updatedAt:s.updatedAt||null});
+  }
+  if(pathname==='/api/admin/delivery-safety'&&method==='PATCH'){
+    const session=requireRole(req,res,['admin']);if(!session)return;
+    const body=await readJson(req,1024);
+    state.deliverySafety=protection.safetyChange(state.deliverySafety,body,nowIso());
+    await persistState();return sendJson(res,200,{safety:state.deliverySafety});
+  }
+  if(pathname==='/api/admin/rider-protection'&&method==='GET'){
+    const session=requireRole(req,res,['admin']);if(!session)return;
+    return sendJson(res,200,{reviewRequired:state.requireRiderReview,riders:Object.values(state.riders).map(r=>({id:r.id,name:r.name,storeId:r.storeId||'default',eligibility:protection.eligibility(r)})),issues:state.riderIssues.slice(-200).reverse()});
+  }
+  const riderReview=pathname.match(/^\/api\/admin\/rider-protection\/([0-9a-f-]+)$/i);
+  if(riderReview&&method==='PATCH'){
+    const session=requireRole(req,res,['admin']);if(!session)return;
+    const body=await readJson(req,1024),rider=state.riders[riderReview[1]];
+    if(!rider)return sendJson(res,404,{error:'Δεν βρέθηκε διανομέας.'});
+    rider.eligibility=protection.reviewRider(rider,body,nowIso());
+    if(rider.eligibility.status!=='approved'){rider.online=false;hideRiderLocation(rider.id);}
+    await persistState();return sendJson(res,200,{rider:riderProfile(rider)});
+  }
+  if(pathname==='/api/rider/issues'&&['GET','POST'].includes(method)){
+    const session=requireRole(req,res,['rider']);if(!session)return;
+    if(!state.riders[session.userId])return sendJson(res,404,{error:'Δεν βρέθηκε διανομέας.'});
+    if(method==='GET')return sendJson(res,200,{issues:state.riderIssues.filter(i=>i.riderId===session.userId).slice(-100).reverse()});
+    const body=await readJson(req,1024);
+    if(!rateLimit(requestWindows,'rider-issue:'+session.userId,10,60000))return sendJson(res,429,{error:'Πολλές προσπάθειες.'});
+    const result=protection.issue(state.riderIssues,session.userId,body.category,nowIso());
+    if(result.created){state.riderIssues.push(result.record);await persistState();}
+    return sendJson(res,result.created?201:200,{issue:result.record});
+  }
+  const issueReview=pathname.match(/^\/api\/admin\/rider-issues\/([0-9a-f-]+)$/i);
+  if(issueReview&&method==='PATCH'){
+    const session=requireRole(req,res,['admin']);if(!session)return;
+    const body=await readJson(req,1024),index=state.riderIssues.findIndex(i=>i.id===issueReview[1]);
+    if(index<0)return sendJson(res,404,{error:'Δεν βρέθηκε αίτημα.'});
+    state.riderIssues[index]=protection.reviewIssue(state.riderIssues[index],body,nowIso());
+    await persistState();return sendJson(res,200,{issue:state.riderIssues[index]});
+  }
+  const riderArrival=pathname.match(/^\/api\/rider\/orders\/([0-9a-f-]+)\/arrival$/i);
+  if(riderArrival&&method==='POST'){
+    const session=requireRole(req,res,['rider']);if(!session)return;
+    const order=state.orders.find(o=>o.id===riderArrival[1]&&o.assignedRider===session.userId);
+    if(!order)return sendJson(res,404,{error:'Δεν βρέθηκε ανάθεση.'});
+    if(order.status!=='assigned'||protection.paused(state))return sendJson(res,409,{error:'Η δήλωση άφιξης δεν είναι διαθέσιμη.'});
+    if(!order.riderArrivalAt){order.riderArrivalAt=nowIso();await persistState();}
+    return sendJson(res,200,{arrivalAt:order.riderArrivalAt});
   }
 
   if (method === 'GET' && pathname === '/api/health') {
@@ -1072,6 +1127,7 @@ async function handleApi(req, res, url) {
     if (!order) return sendJson(res, 404, { error: 'Η παραγγελία δεν βρέθηκε.' });
     if (session.role === 'shop' && (order.storeId || 'default') !== session.storeId) return sendJson(res, 403, { error: 'Η παραγγελία ανήκει σε άλλο κατάστημα.' });
     const status = String(body.status || '');
+    if(protection.paused(state)&&['assigned','picked_up'].includes(status))return sendJson(res,409,{error:'Η διανομή έχει ανασταλεί για λόγους ασφαλείας.'});
     const transitions = {
       shop: { new: ['accepted', 'cancelled'], accepted: ['ready', 'cancelled'], ready: ['assigned', 'cancelled'], assigned: ['delivered'] },
       rider: { assigned: ['picked_up'], picked_up: ['delivered'] },
@@ -1088,6 +1144,8 @@ async function handleApi(req, res, url) {
         const riderId = String(body.riderId || '');
         const rider = state.riders[riderId];
         if (!rider || rider.active === false || (rider.storeId||'default') !== (order.storeId||'default')) return sendJson(res, 400, { error: 'Επίλεξε ενεργό διανομέα του καταστήματος.' });
+        if(!protection.canAssign(rider,state.requireRiderReview))return sendJson(res,409,{error:'Εκκρεμεί έλεγχος διανομέα.'});
+        if(state.orders.some(o=>o.id!==order.id&&o.assignedRider===rider.id&&['assigned','picked_up'].includes(o.status)))return sendJson(res,409,{error:'Ο διανομέας έχει ήδη ενεργή ανάθεση.'});
         assignedRider = rider;
       }
     }
@@ -1099,11 +1157,12 @@ async function handleApi(req, res, url) {
     }
     if (body.badWeather !== undefined && typeof body.badWeather !== 'boolean') return sendJson(res, 400, { error: 'Η ένδειξη κακοκαιρίας πρέπει να είναι true ή false.' });
     order.estimatedKm = estimatedKm;
-    if (assignedRider) { order.assignedRider = assignedRider.id; order.assignedRiderName = assignedRider.name; }
+    if (assignedRider) { order.assignedRider = assignedRider.id; order.assignedRiderName = assignedRider.name; protection.lockRates(order,state.settings,nowIso()); assignedRider.lastDispatchAt=nowIso(); }
+    if(status==='picked_up')order.riderPickupAt=nowIso();
     if (status === 'assigned') order.deliveryManagedByShop = shopManagedDelivery;
     if (body.badWeather !== undefined) order.badWeather = body.badWeather;
     if (status === 'delivered' && !order.deliveryManagedByShop && Number.isFinite(order.estimatedKm)) {
-      order.riderPayEstimate = round2(state.settings.riderBaseAmount + order.estimatedKm * state.settings.riderPerKm + (order.badWeather ? state.settings.badWeatherBonus : 0));
+      order.riderPayEstimate = protection.calculate(order,state.settings);
     }
     order.status = status; order.updatedAt = nowIso();
     orderSupport.audit(order,status,session.role,status==='assigned'?(shopManagedDelivery?'shop_self_delivery':'manual_assignment'):'status_transition',order.updatedAt);
@@ -1385,6 +1444,7 @@ async function handleApi(req, res, url) {
     const session = requireRole(req, res, ['rider']); if (!session) return;
     const body = await readJson(req, 4096);
     if (typeof body.online !== 'boolean') return sendJson(res, 400, { error: 'Η κατάσταση online πρέπει να είναι true ή false.' });
+    if(body.online&&(protection.paused(state)||!protection.canAssign(state.riders[session.userId],state.requireRiderReview)))return sendJson(res,409,{error:'Παύση ασφαλείας ή εκκρεμής έλεγχος.'});
     state.riders[session.userId] = { ...(state.riders[session.userId] || {}), online: body.online, updatedAt: nowIso() };
     if (!body.online) hideRiderLocation(session.userId);
     else dispatchReadyOrders(state, state.riders[session.userId].storeId || 'default', nowIso());
@@ -1539,7 +1599,7 @@ async function serveRoleApp(req, res, url) {
 }
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.xml': 'application/xml; charset=utf-8', '.txt': 'text/plain; charset=utf-8' };
-const PUBLIC_FILES = new Set(['google36c42afe351a4083.html', 'discover.html', 'robots.txt', 'sitemap.xml', 'index.html', 'customer-app.html', 'shop-app.html', 'Rider-App.html', 'admin.js', 'customer.js', 'shop.js', 'rider.js', 'assets/app.css', 'assets/common.js', 'assets/pwa.js', 'assets/v2.css', 'assets/pita.webp', 'assets/neighborhood.webp', 'assets/shell.js', 'courier-apply.html', 'courier-apply.js', 'courier-interest.js', 'courier-qualification.html', 'customer-account.js', 'order-support-ui.js']);
+const PUBLIC_FILES = new Set(['google36c42afe351a4083.html', 'discover.html', 'robots.txt', 'sitemap.xml', 'index.html', 'customer-app.html', 'shop-app.html', 'Rider-App.html', 'admin.js', 'customer.js', 'shop.js', 'rider.js', 'assets/app.css', 'assets/common.js', 'assets/pwa.js', 'assets/v2.css', 'assets/pita.webp', 'assets/neighborhood.webp', 'assets/shell.js', 'courier-apply.html', 'courier-apply.js', 'courier-interest.js', 'courier-qualification.html', 'customer-account.js', 'order-support-ui.js', 'rider-protection-ui.js']);
 async function serveStatic(req, res, url) {
   let requested = decodeURIComponent(url.pathname === '/' ? '/discover.html' : url.pathname).replace(/^\/+/, '');
   if (!PUBLIC_FILES.has(requested)) return sendJson(res, 404, { error: 'Η σελίδα δεν βρέθηκε.' });

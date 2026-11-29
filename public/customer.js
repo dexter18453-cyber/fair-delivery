@@ -71,7 +71,7 @@ async function loadProducts() {
   $('cartStoreName').textContent=config.store?.name||'Πρώτο κατάστημα';
   acceptingOrders=config.acceptingOrders!==false;
   minOrder=config.store?.minOrder??0;storeRadius=config.store?.radiusKm??null;storePoint=config.storeLocation||null;
-  const reason={draft:'Σε προετοιμασία',paused:'Προσωρινά κλειστό',suspended:'Προσωρινά κλειστό',outside_hours:'Εκτός ωραρίου'};
+  const reason={delivery_safety:'Η διανομή έχει ανασταλεί για λόγους ασφαλείας',draft:'Σε προετοιμασία',paused:'Προσωρινά κλειστό',suspended:'Προσωρινά κλειστό',outside_hours:'Εκτός ωραρίου'};
   $('storeAvailability').textContent=acceptingOrders?'Ανοιχτό · '+(config.store?.etaMin??25)+'–'+(config.store?.etaMax??50)+' λεπτά'+(minOrder?' · Ελάχιστη '+FD.money(minOrder):''):(reason[config.store?.reason]||'Προσωρινά κλειστό');
   FD.notice('shopUnavailable',acceptingOrders?'':'Το κατάστημα δεν δέχεται προσωρινά νέες παραγγελίες.',!acceptingOrders);
   serviceFee = Number(config.settings.customerServiceFee);

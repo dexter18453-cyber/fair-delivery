@@ -18,10 +18,11 @@ function previewTrip() {
   const input = $('km');
   const km = input.valueAsNumber;
   drafts.set(editingTrip, { km: input.value, weather: $('weather').checked });
-  if (!rates) $('tripPreview').textContent = 'Οι τιμές εκτίμησης δεν είναι διαθέσιμες.';
+  const tripRates=trips.find(o=>o.id===editingTrip)?.riderRateSnapshot||rates;
+  if (!tripRates) $('tripPreview').textContent = 'Οι τιμές εκτίμησης δεν είναι διαθέσιμες.';
   else {
-    const base = rates.riderBaseAmount, perKm = rates.riderPerKm;
-    const bonus = $('weather').checked ? rates.badWeatherBonus : 0;
+    const base = tripRates.riderBaseAmount, perKm = tripRates.riderPerKm;
+    const bonus = $('weather').checked ? tripRates.badWeatherBonus : 0;
     const formula = 'Βάση ' + FD.money(base) + ' + ' + FD.money(perKm) + '/χλμ.' + (bonus ? ' + ' + FD.money(bonus) + ' κακοκαιρία' : '');
     $('tripPreview').textContent = Number.isFinite(km) && input.validity.valid
       ? formula + ' · Πιλοτική εκτίμηση ' + FD.money(base + km * perKm + bonus)
@@ -58,7 +59,8 @@ $('finishTrip').onclick = async () => {
   } catch(e) { FD.notice('notice', e.message, true); }
   finally { $('finishTrip').disabled = false; }
 };
-async function loadOrders() { const r = await FD.api('/api/orders'); const orders = r.orders; trips = orders; if (editingTrip && !orders.some(o => o.id === editingTrip)) closeTrip(); $('orders').innerHTML = orders.length ? orders.map(o => `<article class="order"><div class="row"><h3>Παραγγελία ${FD.esc(o.id.slice(0, 8))}</h3><span class="status">${FD.esc(FD.status(o.status))}</span></div><div class="meta">${new Date(o.createdAt).toLocaleString('el-GR')} · Αξία παραγγελίας ${FD.money(o.total)}</div><div class="meta">Τρόπος πληρωμής: ${FD.esc(({cash:"Μετρητά",card:"Κάρτα",iris:"IRIS"})[o.paymentMethod]||"—")} · Πιλοτικό — καμία είσπραξη</div><div class="order-contact"><b>${FD.esc(o.customerName || 'Πελάτης')}</b> · <a href="tel:${FD.esc(o.customerPhone || '')}">${FD.esc(o.customerPhone || '—')}</a><br>${FD.esc(o.deliveryAddress || 'Δεν υπάρχει διεύθυνση')}</div><ul class="muted-list">${o.items.map(i => `<li>${FD.esc(i.name)} × ${i.qty}</li>`).join('')}</ul><div class="actions">${o.status === 'assigned' ? `<button data-status="picked_up" data-id="${o.id}">Παρέλαβα από κατάστημα</button><button class="secondary" data-trip="${o.id}">Εκτίμηση αμοιβής</button>` : ''}${o.status === 'picked_up' ? `<button data-trip="${o.id}">Ολοκλήρωση παράδοσης</button>` : ''}${o.status === 'delivered' ? `<span class="price">Εκτιμώμενη αμοιβή: ${o.riderPayEstimate == null ? '—' : FD.money(o.riderPayEstimate)}</span>` : ''}</div></article>`).join('') : '<p class="hint">Δεν έχει ανατεθεί ακόμη παραγγελία σε εσένα.</p>';
+async function loadOrders() { const r = await FD.api('/api/orders'); const orders = r.orders; trips = orders; if (editingTrip && !orders.some(o => o.id === editingTrip)) closeTrip(); $('orders').innerHTML = orders.length ? orders.map(o => `<article class="order"><div class="row"><h3>Παραγγελία ${FD.esc(o.id.slice(0, 8))}</h3><span class="status">${FD.esc(FD.status(o.status))}</span></div><div class="meta">${new Date(o.createdAt).toLocaleString('el-GR')} · Αξία παραγγελίας ${FD.money(o.total)}</div><div class="meta">Τρόπος πληρωμής: ${FD.esc(({cash:"Μετρητά",card:"Κάρτα",iris:"IRIS"})[o.paymentMethod]||"—")} · Πιλοτικό — καμία είσπραξη</div><div class="order-contact"><b>${FD.esc(o.customerName || 'Πελάτης')}</b> · <a href="tel:${FD.esc(o.customerPhone || '')}">${FD.esc(o.customerPhone || '—')}</a><br>${FD.esc(o.deliveryAddress || 'Δεν υπάρχει διεύθυνση')}</div><ul class="muted-list">${o.items.map(i => `<li>${FD.esc(i.name)} × ${i.qty}</li>`).join('')}</ul><div class="actions">${o.status === 'assigned' ? `<button data-arrival="${o.id}" ${o.riderArrivalAt?'disabled':''}>${o.riderArrivalAt?'Η άφιξη καταγράφηκε':'Έφτασα στο κατάστημα'}</button><button data-status="picked_up" data-id="${o.id}">Παρέλαβα από κατάστημα</button><button class="secondary" data-trip="${o.id}">Εκτίμηση αμοιβής</button>` : ''}${o.status === 'picked_up' ? `<button data-trip="${o.id}">Ολοκλήρωση παράδοσης</button>` : ''}${o.status === 'delivered' ? `<span class="price">Εκτιμώμενη αμοιβή: ${o.riderPayEstimate == null ? '—' : FD.money(o.riderPayEstimate)}</span>` : ''}</div></article>`).join('') : '<p class="hint">Δεν έχει ανατεθεί ακόμη παραγγελία σε εσένα.</p>';
+  document.querySelectorAll('[data-arrival]').forEach(b=>b.onclick=async()=>{try{await FD.api('/api/rider/orders/'+encodeURIComponent(b.dataset.arrival)+'/arrival',{method:'POST',body:'{}'});await loadOrders();}catch(e){FD.notice('notice',e.message,true);}});
   document.querySelectorAll('[data-trip]').forEach(b => b.onclick = () => openTrip(b.dataset.trip));
   document.querySelectorAll('[data-status]').forEach(b => b.onclick = async () => { try { const payload = { status: b.dataset.status }; await FD.api(`/api/orders/${b.dataset.id}`, { method: 'PATCH', body: JSON.stringify(payload) }); FD.notice('notice', 'Η κατάσταση της παραγγελίας ενημερώθηκε.'); await loadOrders(); } catch (e) { FD.notice('notice', e.message, true); } });
   drawOrders(orders);
@@ -100,7 +102,7 @@ async function setOnline(value) {
   try {
     await FD.api('/api/rider/status', { method: 'POST', body: JSON.stringify({ online: value }) });
     online = value; updateAvailability();
-    if (online) startGps();
+    if (online) $('locationText').textContent='Πάτησε κοινοποίηση θέσης αν επιθυμείς.';
     else { stopGps(); $('locationText').textContent = 'Η κοινοποίηση θέσης σταμάτησε.'; }
     FD.notice('notice', online ? 'Η διαθεσιμότητα ενεργοποιήθηκε.' : 'Η διαθεσιμότητα απενεργοποιήθηκε.');
     await loadOrders();
