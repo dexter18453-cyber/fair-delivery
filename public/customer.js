@@ -13,9 +13,13 @@ function renderCart() {
   }
   $('cart').innerHTML = rows.join('') || '<p class="hint">Το καλάθι είναι άδειο.</p>';
   $('subtotal').textContent = FD.money(subtotal);
-  $('serviceFee').textContent = FD.money(serviceFee);
+  $('serviceFee').textContent = FD.money(rows.length ? serviceFee : 0);
   $('deliveryFee').textContent = FD.money(rows.length ? deliveryFee : 0);
   $('total').textContent = FD.money(rows.length ? subtotal + serviceFee + deliveryFee : 0);
+  if($('checkoutSubtotal'))$('checkoutSubtotal').textContent=$('subtotal').textContent;
+  if($('checkoutDelivery'))$('checkoutDelivery').textContent=$('deliveryFee').textContent;
+  if($('checkoutService'))$('checkoutService').textContent=$('serviceFee').textContent;
+  if($('checkoutTotal'))$('checkoutTotal').textContent=$('total').textContent;
   $('menuCart').hidden = count === 0;
   $('menuCart').textContent = 'Προβολή καλαθιού (' + count + ') · ' + $('total').textContent;
   $('cartTabLabel').textContent = count ? 'Καλάθι (' + count + ')' : 'Καλάθι';
@@ -105,7 +109,9 @@ $('placeOrder').addEventListener('click', async () => {
     const body={storeId:selectedStore,items,customerName:$('customerName').value.trim(),customerPhone:$('customerPhone').value.trim(),deliveryAddress:$('deliveryAddress').value.trim(),deliveryLocation:{lat,lng},privacyConsent:true,...(paymentMethod?{paymentMethod,confirmPaymentSimulation:true}:{})};
     const account=window.FDAccount?.current();
     if(account){
-      body.quote={deliveryCents:Math.round(deliveryFee*100),items:items.map(row=>({productId:row.productId,unitCents:Math.round((products.find(p=>p.id===row.productId)?.price??-1)*100)}))};
+      const quotedItems=items.map(row=>({productId:row.productId,qty:row.qty,unitCents:Math.round((products.find(p=>p.id===row.productId)?.price??-1)*100)}));
+      const deliveryCents=Math.round(deliveryFee*100),serviceCents=Math.round(serviceFee*100);
+      body.quote={version:2,deliveryCents,serviceCents,totalCents:quotedItems.reduce((sum,row)=>sum+row.qty*row.unitCents,0)+deliveryCents+serviceCents,items:quotedItems};
       const fingerprint=JSON.stringify(body);
       if(pendingCheckout&&(pendingCheckout.accountId!==account.id||pendingCheckout.fingerprint!==fingerprint)){
         FD.notice('notice','Εκκρεμεί προηγούμενη υποβολή. Έλεγξε το ιστορικό ή επανάφερε τα προηγούμενα στοιχεία και ξαναπάτησε υποβολή.',true);return;
