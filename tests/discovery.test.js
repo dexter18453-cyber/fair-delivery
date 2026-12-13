@@ -39,3 +39,20 @@ test('web server routes the homepage to discovery without changing the admin URL
   assert.match(source, /'X-Robots-Tag': 'noindex, nofollow'/);
   assert.match(source, /'index\.html'/);
 });
+
+
+test('terms privacy faq pages are public and linked', () => {
+  for (const f of ['terms.html','privacy.html','faq.html']) {
+    const html = read('public/' + f);
+    assert.match(html, /Fair Delivery/);
+    assert.match(html, /dexter18453@gmail\.com/);
+  }
+  const home = read('public/discover.html');
+  assert.match(home, /\/terms\.html/);
+  assert.match(home, /\/privacy\.html/);
+  assert.match(home, /\/faq\.html/);
+  const sitemap = read('public/sitemap.xml');
+  assert.match(sitemap, /terms\.html/);
+  assert.match(sitemap, /privacy\.html/);
+  assert.match(sitemap, /faq\.html/);
+});
