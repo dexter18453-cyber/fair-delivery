@@ -2,7 +2,14 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),crypto=require('node:crypto');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{spawn}=require('node:child_process');
 const push=require('../admin-push');
-function vapid(){const k=crypto.createECDH('prime256v1');k.generateKeys();return {FD_VAPID_PRIVATE_KEY:k.getPrivateKey().toString('base64url'),FD_VAPID_SUBJECT:'mailto:synthetic-admin@example.test',public:k.getPublicKey()};}
+function vapid(){
+ const k=crypto.createECDH('prime256v1');
+ // Synthetic P-256 scalar with leading zeroes; VAPID requires all 32 bytes.
+ const scalar=Buffer.alloc(32);
+ scalar[31]=1;
+ k.setPrivateKey(scalar);
+ return {FD_VAPID_PRIVATE_KEY:scalar.toString('base64url'),FD_VAPID_SUBJECT:'mailto:synthetic-admin@example.test',public:k.getPublicKey()};
+}
 function sub(){const k=crypto.createECDH('prime256v1');k.generateKeys();const auth=crypto.randomBytes(16);return {keys:{p256dh:k.getPublicKey().toString('base64url'),auth:auth.toString('base64url')},endpoint:'https://webpush.push.apple.com/synthetic-dev-token',key:k,auth};}
 test('web push validates allowed hosts and public keys, deduplicates device registrations',()=>{
  const device=sub();
